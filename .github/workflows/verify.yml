@@ -1,0 +1,127 @@
+name: ReMe unit verification
+on:
+  push:
+    branches: ['verify/prs-793-798-806-807-20261203']
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: PR ${{ matrix.pr }} / py${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 798
+            sha: '7987deb52ca6329fee5b82316397542ff485a49f'
+            python-version: '3.11'
+          - pr: 798
+            sha: '7987deb52ca6329fee5b82316397542ff485a49f'
+            python-version: '3.12'
+          - pr: 798
+            sha: '7987deb52ca6329fee5b82316397542ff485a49f'
+            python-version: '3.13'
+          - pr: 798
+            sha: '7987deb52ca6329fee5b82316397542ff485a49f'
+            python-version: '3.14'
+          - pr: 793
+            sha: '3a14122a62cbd0138877a627ca9301567fee6d34'
+            python-version: '3.12'
+          - pr: 806
+            sha: '34e93b3e664819dbc4bf8b1ab99974eebbc3452c'
+            python-version: '3.12'
+          - pr: 807
+            sha: '55473e3eb1f6f653f7890cd750fb846251a3f7ce'
+            python-version: '3.12'
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install -e reme_studio/web/python -e ".[dev,core,decision,qwen-tokenizer]" -e plugins/home coverage
+          python reme_studio/client/scripts/client-contract.py --check
+          pip install --no-deps -e plugins/auto-fin
+          pip install -e plugins/daily_paper
+          pip install -e plugins/lme -e plugins/beam
+
+      - name: Smoke test HoMe in Docker
+        if: matrix.python-version == '3.11'
+        env:
+          REME_DOCKER_INTEGRATION: "1"
+        run: >-
+          python -m pytest -q
+          plugins/home/tests/benchmark_docker/test_integration.py::test_real_docker_source_pool_workspace_reuse
+
+      - name: Run unit tests
+        env:
+          FASTMCP_MCP_CAMELCASE_COMPAT: "false"
+        run: |
+          python -c "import tokenizers; print('tokenizers', tokenizers.__version__)"
+          # Plugin-installation tests execute and remove copies outside the checkout.
+          coverage run --include="$PWD/*" --omit='*/tests/*' \
+            -m pytest tests/unit plugins/auto-fin plugins/daily_paper plugins/lme plugins/beam plugins/home/tests \
+            -v \
+            --tb=long \
+            -s \
+            --log-cli-level=WARNING
+
+      - name: Generate coverage report
+        run: coverage report -m
+
+      - name: Verify minimum tokenizer version
+        if: matrix.python-version == '3.11'
+        run: |
+          python -m pip install "tokenizers==0.23.3"
+          python -c "import tokenizers; print('tokenizers', tokenizers.__version__)"
+          python -m pytest tests/unit/test_qwen_token_tools.py tests/unit/test_package_versions.py -q
+
+  baseline:
+    name: Compare the former base, reviewed head and updated head
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b923b2be7ddc0ea246cee9595ee99de3298bb1bd
+          path: previous-base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 37cf2be5dbfc23ce7aca02b68329cbfbd0f15015
+          path: reviewed
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 7987deb52ca6329fee5b82316397542ff485a49f
+          path: updated
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - name: Compare the same harmless read-only command with the same dependency
+        run: |
+          python -m pip install -e ./updated -e ./updated/plugins/home safecmd==0.1.17
+          for tree in previous-base reviewed updated; do
+            (cd "$tree" && PYTHONPATH="$PWD/plugins/home/src:$PWD" TREE="$tree" python - <<'PY'
+          import os
+          from importlib.metadata import version
+          from reme_home.auto_bash import AutoBash
+          allowed = AutoBash._is_read_only("echo hello")
+          print(os.environ["TREE"], "safecmd", version("safecmd"), "echo hello allowed:", allowed)
+          assert allowed == (os.environ["TREE"] == "updated")
+          PY
+            )
+          done

@@ -78,10 +78,12 @@ python benchmark/beam/run.py --eval_only               # reuse existing workspac
 
 ### 2.3 Results
 
-Results are JSON files written to `output.dir` as
-`results_<chat_size>_<timestamp>.json`, with a per-type score summary also
-printed to the console. Logging conventions are shared across benchmarks — see
-the [top-level README](../README.md#outputs--logs).
+The runner prints scores by question type and saves `results_<chat_size>_<timestamp>.json` in `output.dir`
+(default `benchmark/beam/results/`).
+
+With the supplied [config.yaml](./config.yaml), look under `logs/beam_<timestamp>/` in the repository root.
+Open `runner.log` for run setup and `worker-<pid>.log` for the work done by each process. When `output.log_to_file`
+is enabled, `output.log_dir` and `output.log_prefix` select the parent directory and run directory prefix.
 
 #### 100K
 

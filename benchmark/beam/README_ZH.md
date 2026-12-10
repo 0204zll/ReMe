@@ -72,9 +72,12 @@ python benchmark/beam/run.py --eval_only               # 复用已有工作区�
 
 ### 2.3 结果
 
-结果以 JSON 文件写入 `output.dir`，文件名为 `results_<chat_size>_<timestamp>.json`，
-同时控制台会打印含各类型分数的汇总。日志约定在各基准间通用，见
-[总说明](../README_ZH.md#输出与日志)。
+评测结束后，控制台会按题型汇总得分，结果文件 `results_<chat_size>_<timestamp>.json` 保存在
+`output.dir`（默认为 `benchmark/beam/results/`）。
+
+使用默认的 [config.yaml](./config.yaml) 时，每次运行的日志都在仓库根目录下的 `logs/beam_<timestamp>/`。
+`runner.log` 记录评测的启动信息，`worker-<pid>.log` 记录各进程的执行情况。开启 `output.log_to_file` 时，
+可以用 `output.log_dir` 指定日志的父目录，用 `output.log_prefix` 指定每次运行的目录名前缀。
 
 #### 100K
 

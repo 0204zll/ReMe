@@ -127,6 +127,25 @@ def _install_file_jobs(app_context, file_store) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("recursive", [False, True])
+def test_collect_existing_continues_when_file_is_renamed(tmp_path, monkeypatch, recursive):
+    """A file moved after its type check must not discard the rest of the snapshot."""
+    moved = write_file(tmp_path / "draft.md")
+    retained = write_file(tmp_path / "keep.md")
+    original_is_file = Path.is_file
+
+    def rename_after_check(path, *args, **kwargs):
+        result = original_is_file(path, *args, **kwargs)
+        if result and path == moved:
+            path.rename(path.with_suffix(".bak"))
+        return result
+
+    monkeypatch.setattr(Path, "is_file", rename_after_check)
+    snapshot = collect_existing([WatchRule(path=tmp_path, suffixes=["md"])], recursive=recursive)
+    assert moved.with_suffix(".bak").exists()
+    assert snapshot == {str(retained): retained.stat().st_mtime}
+
+
 def test_build_watch_rules_resolves_config_fields_and_literal_paths():
     """All resolved directories receive the configured suffixes."""
     app_config = SimpleNamespace(daily_dir="daily", digest_dir="digest")

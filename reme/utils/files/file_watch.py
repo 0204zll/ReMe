@@ -70,7 +70,11 @@ def collect_existing(rules: list[WatchRule], recursive: bool) -> dict[str, float
             if not _match_rule(p, rule):
                 continue
             abs_p = p.absolute()
-            existing[str(abs_p)] = abs_p.stat().st_mtime
+            try:
+                mtime = abs_p.stat().st_mtime
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            existing[str(abs_p)] = mtime
     return existing
 
 

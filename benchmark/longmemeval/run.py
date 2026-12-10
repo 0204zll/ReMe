@@ -239,6 +239,7 @@ async def judge_response_via_job(
     ground_truth: str,
     response: str,
     question_type: str,
+    question_id: str = "",
 ) -> dict:
     """Use the answer_judge_step to evaluate a response against the golden answer."""
     judge_resp = await app.run_job(
@@ -247,6 +248,7 @@ async def judge_response_via_job(
         agent_answer=response,
         golden_answer=ground_truth,
         question_type=question_type,
+        question_id=question_id,
     )
 
     verdict = (judge_resp.answer or "").strip().lower()
@@ -480,6 +482,7 @@ async def evaluate_item(item: dict, eval_config: dict, item_index: int, eval_onl
             ground_truth=item["answer"],
             response=agentic_response,
             question_type=item["question_type"],
+            question_id=item["question_id"],
         )
         logger.info(f"[Item {item_index}] agentic binary result: {agentic_judgment}")
 

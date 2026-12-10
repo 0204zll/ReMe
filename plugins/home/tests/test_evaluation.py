@@ -622,6 +622,41 @@ async def test_independent_runners_keep_their_answer_judge_contract(app, monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("app", ["lme-judge"], indirect=True)
+@pytest.mark.parametrize("question_id,reference_label", [("case_abs", "Explanation:"), ("case", "Rubric for")])
+async def test_lme_judge_uses_dataset_id_in_both_runners(app, monkeypatch, question_id, reference_label):
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *_args, **_kwargs: False)
+    from benchmark.longmemeval.run import judge_response_via_job
+    from reme_home.preparation.data.models import GroundTruth, QuerySpec
+
+    wrapper = app.context.components["agent_wrapper"]["judge"]
+    reply = AsyncMock(return_value={"result": "yes", "status": "completed"})
+    monkeypatch.setattr(wrapper, "reply", reply)
+    query = QuerySpec(
+        query_id=question_id,
+        question="Which museum did I prefer?",
+        groundtruth=GroundTruth(golden_answer="Only restaurants were discussed."),
+        metadata={"question_type": "single-session-preference"},
+    )
+    answer = "There is no information about museums."
+    result = await judge_response_via_job(
+        app,
+        query.question,
+        query.groundtruth.golden_answer,
+        answer,
+        query.metadata["question_type"],
+        question_id=question_id,
+    )
+    assert result["verdict"] == "yes"
+    _, score = await app.context.components["home.judge"]["default"].evaluate("longmemeval", query, answer)
+    assert score == 1.0
+    standalone, home = reply.await_args_list
+    assert standalone == home
+    assert reference_label in standalone.args[0]
+    assert ("unanswerable" in standalone.kwargs["system_prompt"]) == ("_abs" in question_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app", ["lme-judge"], indirect=True)
 async def test_lme_evaluation_calls_host_judge_job(app, prepared, monkeypatch):
     wrapper = app.context.components["agent_wrapper"]["judge"]
     monkeypatch.setattr(

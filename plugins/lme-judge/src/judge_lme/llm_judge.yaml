@@ -31,6 +31,18 @@ other_question_types_system_prompt: |
   required by the answer, answer no.
   Only output one lowercase word: yes or no.
 
+abstention_system_prompt: |
+  The question is unanswerable from the conversation. Use the explanation to judge whether
+  the response recognizes that the requested information is missing. A response can earn yes
+  by identifying the missing information in its own words. Answer no if it guesses an answer
+  or treats the question as answerable.
+  Only output one lowercase word: yes or no.
+
+abstention_judge_user_message: |
+  Question: {query}
+  Explanation: {golden_answer}
+  Response from a model: {agent_answer}
+
 answer_judge_user_message: |
   Question: {query}
   Correct answer: {golden_answer}

@@ -34,6 +34,7 @@ class LmeAnswerJudgeStep(BaseStep):
         agent_answer: str = self.context.get("agent_answer", "")
         golden_answer: str = self.context.get("golden_answer", "")
         question_type: str = self.context.get("question_type", "")
+        question_id: str = self.context.get("question_id", "")
 
         if not query:
             raise ValueError("lme_answer_judge_step requires non-empty query")
@@ -44,12 +45,16 @@ class LmeAnswerJudgeStep(BaseStep):
         if self.agent_wrapper is None:
             raise RuntimeError("lme_answer_judge_step requires agent_wrapper")
 
-        judge_prompt_key = self._judge_prompt_key(question_type)
-        user_prompt_key = (
-            "preference_judge_user_message"
-            if judge_prompt_key == "single_session_preference_system_prompt"
-            else "answer_judge_user_message"
-        )
+        if "_abs" in question_id:
+            judge_prompt_key = "abstention_system_prompt"
+            user_prompt_key = "abstention_judge_user_message"
+        else:
+            judge_prompt_key = self._judge_prompt_key(question_type)
+            user_prompt_key = (
+                "preference_judge_user_message"
+                if judge_prompt_key == "single_session_preference_system_prompt"
+                else "answer_judge_user_message"
+            )
         user_prompt = self.prompt_format(
             user_prompt_key,
             query=query,

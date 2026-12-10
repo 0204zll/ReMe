@@ -13,6 +13,7 @@ application_defaults:
           agent_answer: {type: string}
           golden_answer: {type: string}
           question_type: {type: string, default: ""}
+          question_id: {type: string, default: "", description: "Dataset ID used to identify LongMemEval abstention questions"}
         required: [query, agent_answer, golden_answer]
       steps:
         - backend: lme_answer_judge_step

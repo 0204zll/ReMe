@@ -48,6 +48,7 @@ def _lme_arguments(query, answer):
         "agent_answer": answer,
         "golden_answer": query.groundtruth.golden_answer,
         "question_type": query.metadata.get("question_type", ""),
+        "question_id": query.query_id,
     }
 
 

@@ -1108,26 +1108,41 @@ def test_pack_paths_total_budget(tmp_path):
     """max_total_chars keeps the first file and reports how many were omitted (audit #5)."""
     for name in ("a.md", "b.md", "c.md"):
         _touch(tmp_path / name, "x" * 100)
-    packed = pack_paths(tmp_path, ["a.md", "b.md", "c.md"], limit_per_file=60000, max_total_chars=150)
+    included = set()
+    packed = pack_paths(tmp_path, ["a.md", "b.md", "c.md"], packed_paths=included, max_total_chars=150)
     assert "### a.md" in packed
     assert "### b.md" not in packed
     assert "(omitted 2 file(s)" in packed
+    assert included == {"a.md"}
 
 
 @pytest.mark.asyncio
 async def test_extract_material_budget(tmp_path):
-    """Blob packing honors max_total_chars; newest daily material is packed first (audit #5)."""
+    """Omitted daily material stays eligible until a later prompt includes its contents."""
 
     ws = tmp_path
-    _touch(ws / "daily" / "2026-08-12" / "big-old.md", "x" * 500)
-    _touch(ws / "daily" / DAY / "fresh.md", "fresh material")
-    reply = _reply(follow_ups=[_topic("预算话题", paths=[f"daily/{DAY}/fresh.md"])])
+    older, fresh = "daily/2026-08-12/big-old.md", f"daily/{DAY}/fresh.md"
+    _touch(ws / older, "x" * 500)
+    _touch(ws / fresh, "fresh material")
+    reply = _reply(follow_ups=[_topic("预算话题", paths=[fresh]), _topic("跳过的话题", paths=[older])])
     wrapper = _AgentWrapper([reply])
-    await _run_chain(ws, wrapper=wrapper, extract_kwargs={"max_total_chars": 200})
+    _, _, catalog, context, _ = await _run_chain(ws, wrapper=wrapper, extract_kwargs={"max_total_chars": 200})
     blob = wrapper.last_inputs[0]
-    assert "### daily/2026-08-13/fresh.md" in blob  # newest day survives the budget
-    assert "### daily/2026-08-12/big-old.md" not in blob  # omitted from the material section
+    assert f"### {fresh}" in blob
+    assert older not in blob
     assert "omitted" in blob
+    state = context.get("proactive")
+    assert state["checkpoint_paths"] == [fresh]
+    assert [candidate["title"] for candidate in state["follow_ups"]] == ["预算话题"]
+
+    _, next_wrapper, _, next_context, _ = await _run_chain(
+        ws,
+        replies=[_reply(follow_ups=[], updates=[])],
+        catalog=catalog,
+        extract_kwargs={"max_total_chars": 200},
+    )
+    assert f"### {older}" in next_wrapper.last_inputs[0]
+    assert next_context.get("proactive")["checkpoint_paths"] == [older]
 
 
 # ---------------------------------------------------------------------------

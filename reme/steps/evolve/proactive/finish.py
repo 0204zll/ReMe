@@ -42,7 +42,8 @@ class ProactiveFinishStep(BaseStep):
             return self.context.response
         ws = workspace_dir(self)
 
-        checkpoint = [rel for rel in state.changed_paths if (ws / rel).is_file()]
+        checkpoint = [rel for rel in state.material_paths if (ws / rel).is_file()]
+        omitted = len(set(state.changed_paths).difference(state.material_paths))
         snapshot = state.changed_mtimes
         nodes: list[FileNode] = []
         deferred = 0
@@ -59,7 +60,7 @@ class ProactiveFinishStep(BaseStep):
                 continue
             nodes.append(FileNode(path=rel, st_mtime=mtime))
         self.logger.info(
-            f"[{self.name}] start checkpoint={len(nodes)} deferred={deferred} persist={self.persist}",
+            f"[{self.name}] start checkpoint={len(nodes)} modified={deferred} omitted={omitted} persist={self.persist}",
         )
         if nodes:
             await self.file_catalog.upsert(nodes)
@@ -74,6 +75,8 @@ class ProactiveFinishStep(BaseStep):
         answer = f"Proactive finished: checkpointed {len(nodes)} path(s)"
         if deferred:
             answer += f", deferred {deferred} path(s) modified during the round"
+        if omitted:
+            answer += f", deferred {omitted} path(s) outside the extraction prompt"
         self.context.response.answer = answer
         self.logger.info(f"[{self.name}] finish checkpointed={len(nodes)}")
         return self.context.response

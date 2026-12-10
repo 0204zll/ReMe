@@ -76,6 +76,7 @@ class ProactiveState(BaseModel):
     scan_days: int = 2
     carry_forward_days: int = 14
     changed_paths: list[str] = Field(default_factory=list)
+    packed_paths: list[str] | None = None
     changed_mtimes: dict[str, float] = Field(default_factory=dict)
     carry_forward_count: int = 0
     carry_forward_prompt: list[ProactiveTopic] = Field(default_factory=list)
@@ -102,6 +103,11 @@ class ProactiveState(BaseModel):
     interests_path: str = ""
     interests_written: bool = False
     checkpoint_paths: list[str] = Field(default_factory=list)
+
+    @property
+    def material_paths(self) -> list[str]:
+        """Paths included in this round's prompt, with a fallback for older state."""
+        return self.changed_paths if self.packed_paths is None else self.packed_paths
 
 
 class ProactiveStateFile(BaseModel):

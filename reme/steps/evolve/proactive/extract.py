@@ -100,7 +100,7 @@ class ProactiveExtractStep(BaseStep):
         nodes = await self.file_catalog.get_nodes()
         indexed = {n.path: n.st_mtime for n in nodes}
         state.changed_paths = [rel for rel, mt in existing.items() if indexed.get(rel) != mt]
-        # mtime snapshot of what this round actually read; finish only
+        # mtime snapshot before packing material; finish only
         # checkpoints paths whose mtime still matches, so files modified while
         # the LLM calls run stay "changed" for the next round (audit item 3).
         state.changed_mtimes = {rel: existing[rel] for rel in state.changed_paths}
@@ -131,10 +131,11 @@ class ProactiveExtractStep(BaseStep):
         if meta is None:
             self._store(state)
             return passthrough_response(self, self.skip_key)
-        self._clean_output(state, meta, set(m_daily), day)
+        omitted = set(state.changed_paths).difference(state.material_paths)
+        self._clean_output(state, meta, set(m_daily) - omitted, day)
         answer = (
             f"Extracted {len(state.follow_ups)} follow_up(s), {len(state.extends)} extend(s), "
-            f"{len(state.updates)} update(s) from {len(state.changed_paths)} changed file(s)"
+            f"{len(state.updates)} update(s) from {len(state.material_paths)} changed file(s)"
         )
         return self._finish(state, answer)
 
@@ -154,7 +155,7 @@ class ProactiveExtractStep(BaseStep):
             ],
             ensure_ascii=False,
         )
-        changed = list(dict.fromkeys(state.changed_paths))
+        changed = list(dict.fromkeys(state.material_paths))
         user_message = self.prompt_format(
             "extract_user_message",
             date=day,
@@ -182,12 +183,15 @@ class ProactiveExtractStep(BaseStep):
         # Newest daily material first: when the total budget bites, the
         # freshest evidence survives and the oldest files are omitted.
         ordered = list(dict.fromkeys(state.changed_paths))[::-1]
+        included: set[str] = set()
         material_blob = pack_paths(
             ws,
             ordered,
+            packed_paths=included,
             limit_per_file=self.max_chars_per_file,
             max_total_chars=self.max_total_chars or None,
         )
+        state.packed_paths = [path for path in state.changed_paths if path in included]
         user_message, system_prompt = self._build_messages(state, ws, day, daily, material_blob)
         raw = ""
         for attempt in (1, 2):

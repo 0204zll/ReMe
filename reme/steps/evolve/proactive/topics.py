@@ -102,7 +102,7 @@ class ProactiveTopicsStep(BaseStep):
         # legal when its evidence anchors this round's new material (v5.2 hard
         # check, same shape as INV-8); otherwise it degrades to keep so stale
         # re-reads cannot rewrite evidence or refresh the freshness sort key.
-        new_material = {norm_path(str(path).split("#", 1)[0]) for path in state.changed_paths}
+        new_material = {norm_path(str(path).split("#", 1)[0]) for path in state.material_paths}
         for update in state.updates:
             topic = open_by_id.get(str(update.get("id") or ""))
             if topic is None:

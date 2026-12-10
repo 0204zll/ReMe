@@ -206,7 +206,7 @@ class ProactiveAgendaStep(BaseStep):
             "agenda_user_message",
             max_agenda_items=self.max_agenda_items,
             cards_json=cards_json,
-            changed_files_json=json.dumps(list(dict.fromkeys(state.changed_paths)), ensure_ascii=False),
+            changed_files_json=json.dumps(list(dict.fromkeys(state.material_paths)), ensure_ascii=False),
             profile_block=self._profile_block(ws),
         )
         system_prompt = self.prompt_format("agenda_system_prompt", max_agenda_items=self.max_agenda_items)

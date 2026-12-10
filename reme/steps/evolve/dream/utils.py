@@ -81,12 +81,14 @@ def pack_paths(
     workspace: Path,
     paths: list[str],
     *,
+    packed_paths: set[str] | None = None,
     limit_per_file: int = 60000,
     max_total_chars: int | None = None,
 ) -> str:
     """Pack paths into a single string.
 
     YAML front matter is stripped from each file; only the body is packed.
+    When provided, packed_paths receives the paths whose blocks were included.
 
     With ``max_total_chars`` set, blocks are packed in the given order until
     the accumulated size would exceed the budget; the first file is always
@@ -116,6 +118,8 @@ def pack_paths(
             blocks.append(f"(omitted {omitted} file(s) to stay within the {max_total_chars}-char total budget)")
             break
         blocks.append(block)
+        if packed_paths is not None:
+            packed_paths.add(rel)
         total += len(block)
     return "\n".join(blocks)
 

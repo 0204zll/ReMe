@@ -521,6 +521,31 @@ class TestOutputValidation:
             f"Leaf values mismatch: expected {len(original_leaves)} leaves, " f"got {len(chunk_leaves)}"
         )
 
+    def test_wrapping_large_container_does_not_redecode_its_leaves(self, make_json, monkeypatch):
+        payload = [{"slot": i, "message": "中" * 80} for i in range(24)]
+        wrapped = payload
+        for _ in range(6):
+            wrapped = {"items": [wrapped]}
+        original_loads = json.loads
+        calls = 0
+
+        def count_loads(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original_loads(*args, **kwargs)
+
+        counts = []
+        for value in (payload, wrapped):
+            path = make_json(data=value)
+            calls = 0
+            with monkeypatch.context() as patch:
+                patch.setattr(json, "loads", count_loads)
+                _, chunks = _run(JsonFileChunker(chunk_chars=256).chunk(path))
+            counts.append(calls)
+            leaves = [leaf for chunk in chunks for leaf in _all_leaf_values(json.loads(chunk.text))]
+            assert leaves == list(_all_leaf_values(payload))
+        assert counts[1] <= counts[0] + 1
+
     def test_length_exact_match_sizenode(self, make_json):
         """Output text length should exactly equal the compact JSON size."""
         data = {f"key_{i}": f"val_{i}_" + "x" * 50 for i in range(50)}

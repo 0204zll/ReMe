@@ -239,6 +239,7 @@ class JsonFileChunker(BaseFileChunker):
             return node, end_idx, end_line
 
         # ---- non-empty container: recurse into children ----
+        node = self.Node()
         if isinstance(data, dict):
             idx += 1  # skip '{'
             children = []  # list[tuple[str, Node]]
@@ -257,26 +258,9 @@ class JsonFileChunker(BaseFileChunker):
                 idx, line = self._skip_ws(text, idx, line)
                 if idx < len(text) and text[idx] == ",":
                     idx += 1
-            end_line = line
-
-            # Promote to leaf if compact serialisation is small enough.
-            # Only pay one json.dumps for containers that *become* leaves.
-            reconstructed = self._reconstruct_object(children)
-            serialized = json.dumps(reconstructed, ensure_ascii=False)
-            if len(serialized) <= self.min_element_size:
-                node = self.Node()
-                node.type = "string"
-                node.start_line = start_line
-                node.end_line = end_line
-                node.values = serialized
-                return node, idx, end_line
-
-            node = self.Node()
             node.type = "object"
-            node.start_line = start_line
-            node.end_line = end_line
             node.values = children
-            return node, idx, end_line
+            child_nodes = (child for _, child in children)
 
         else:  # list
             idx += 1  # skip '['
@@ -291,42 +275,26 @@ class JsonFileChunker(BaseFileChunker):
             idx, line = self._skip_ws(text, idx, line)
             if idx < len(text) and text[idx] == "]":
                 idx += 1
-            end_line = line
-
-            reconstructed = self._reconstruct_array(children_list)
-            serialized = json.dumps(reconstructed, ensure_ascii=False)
-            if len(serialized) <= self.min_element_size:
-                node = self.Node()
-                node.type = "string"
-                node.start_line = start_line
-                node.end_line = end_line
-                node.values = serialized
-                return node, idx, end_line
-
-            node = self.Node()
             node.type = "array"
-            node.start_line = start_line
-            node.end_line = end_line
             node.values = children_list
-            return node, idx, end_line
+            child_nodes = iter(children_list)
+
+        # An expanded child already exceeds the cutoff. Only serialize the
+        # original container when its direct children could all fit.
+        if len(data) <= self.min_element_size and all(
+            child.type == "string" and len(child.values) <= self.min_element_size for child in child_nodes
+        ):
+            serialized = json.dumps(data, ensure_ascii=False)
+            if len(serialized) <= self.min_element_size:
+                node.type = "string"
+                node.values = serialized
+        node.start_line = start_line
+        node.end_line = line
+        return node, idx, line
 
     # ------------------------------------------------------------------
     # Tree -> chunks
     # ------------------------------------------------------------------
-
-    def _reconstruct_data(self, node: Node) -> Any:
-        """Reconstruct the original Python data from a tree node."""
-        if node.type == "string":
-            return json.loads(node.values)
-        if node.type == "object":
-            return self._reconstruct_object(node.values)
-        return self._reconstruct_array(node.values)
-
-    def _reconstruct_object(self, children):
-        return {k: self._reconstruct_data(v) for k, v in children}
-
-    def _reconstruct_array(self, children):
-        return [self._reconstruct_data(v) for v in children]
 
     def _node_to_chunks(self, node: Node) -> list[tuple[Any, int, int]]:
         """Split a tree into path-wrapped chunks via DFS greedy grouping.

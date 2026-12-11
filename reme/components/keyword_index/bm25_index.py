@@ -22,7 +22,7 @@ import math
 import pickle
 import re
 from collections import Counter
-from collections.abc import Collection, KeysView
+from collections.abc import Collection, Iterable, KeysView
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,7 +30,7 @@ import numpy as np
 
 from .base_keyword_index import BaseKeywordIndex
 from ...core.registry import R
-from ...utils.async_utils import complete_in_thread
+from ...utils.async_utils import complete_in_thread, finish_cleanup
 
 
 @R.register("bm25")
@@ -56,6 +56,7 @@ class BM25Index(BaseKeywordIndex):
 
         # IDF cache; invalidated whenever live-doc count or postings change.
         self._idf_cache: dict[int, float] = {}
+        self._write_lock = asyncio.Lock()
         self._dump_lock = asyncio.Lock()
 
     # -- Properties -----------------------------------------------------------
@@ -249,6 +250,10 @@ class BM25Index(BaseKeywordIndex):
 
     async def add_docs(self, docs_dict: dict[str, str]) -> None:
         """Add or replace documents in batch (existing doc_ids are overwritten)."""
+        async with self._write_lock:
+            self._add_docs(docs_dict)
+
+    def _add_docs(self, docs_dict: dict[str, str]) -> None:
         if not docs_dict:
             return
 
@@ -282,9 +287,10 @@ class BM25Index(BaseKeywordIndex):
 
     async def delete_docs(self, doc_ids: list[str]) -> None:
         """Lazy-delete a batch of doc_ids; physical reclaim happens in optimize_index."""
-        for doc_id in doc_ids:
-            self._remove_doc(doc_id)
-        self._idf_cache = {}
+        async with self._write_lock:
+            for doc_id in doc_ids:
+                self._remove_doc(doc_id)
+            self._idf_cache = {}
 
     def _score_query(self, query_ids: list[int], candidate_idxs: np.ndarray | None = None) -> np.ndarray:
         """Compute BM25 scores globally or for selected live document indexes."""
@@ -385,24 +391,29 @@ class BM25Index(BaseKeywordIndex):
 
     # -- Persistence ----------------------------------------------------------
 
-    def _snapshot(self) -> dict:
+    def _snapshot(self, *, copy_fields: bool = True) -> dict:
         """Bundle every persistent field; mirrors `_restore`."""
-        return {
+        data = {
             "tokenizer_config": self._tokenizer_config(),
             "tokenizer_fingerprint": self._tokenizer_fingerprint(),
-            "vocab": dict(self.vocab),
-            "doc_ids": list(self._doc_ids),
-            "doc_id_to_idx": dict(self._doc_id_to_idx),
-            "doc_lens": self._doc_lens.copy(),
-            "deleted": self._deleted.copy(),
-            "doc_token_ids": [token_ids.copy() for token_ids in self._doc_token_ids],
-            "posting_doc_idxs": {token_id: doc_idxs.copy() for token_id, doc_idxs in self._posting_doc_idxs.items()},
-            "posting_tfs": {
-                token_id: term_frequencies.copy() for token_id, term_frequencies in self._posting_tfs.items()
-            },
+            "vocab": self.vocab,
+            "doc_ids": self._doc_ids,
+            "doc_id_to_idx": self._doc_id_to_idx,
+            "doc_lens": self._doc_lens,
+            "deleted": self._deleted,
+            "doc_token_ids": self._doc_token_ids,
+            "posting_doc_idxs": self._posting_doc_idxs,
+            "posting_tfs": self._posting_tfs,
             "k1": self.k1,
             "b": self.b,
         }
+        if copy_fields:
+            for field in ("vocab", "doc_ids", "doc_id_to_idx", "doc_lens", "deleted"):
+                data[field] = data[field].copy()
+            data["doc_token_ids"] = [token_ids.copy() for token_ids in self._doc_token_ids]
+            for field in ("posting_doc_idxs", "posting_tfs"):
+                data[field] = {token_id: values.copy() for token_id, values in data[field].items()}
+        return data
 
     def _restore(self, data: dict) -> None:
         """Restore index state from a `_snapshot` dict."""
@@ -410,19 +421,45 @@ class BM25Index(BaseKeywordIndex):
         actual = data.get("tokenizer_fingerprint")
         if actual is not None and actual != expected:
             raise ValueError(f"Tokenizer fingerprint mismatch: expected {expected}, got {actual}")
+        # Derived state: old snapshots remain valid without a format change.
+        self._publish_index_data(data, int(data["doc_lens"][~data["deleted"]].sum()))
+
+    def _publish_index_data(self, data: dict, total_len: int) -> None:
+        """Install complete index data without I/O or tokenization."""
         self.vocab = data["vocab"]
         self._doc_ids = data["doc_ids"]
         self._doc_id_to_idx = data["doc_id_to_idx"]
         self._doc_lens = data["doc_lens"]
         self._deleted = data["deleted"]
-        # Derived state: old snapshots remain valid without a format change.
-        self._total_len = int(self._doc_lens[~self._deleted].sum())
+        self._total_len = total_len
         self._doc_token_ids = data["doc_token_ids"]
         self._posting_doc_idxs = data["posting_doc_idxs"]
         self._posting_tfs = data["posting_tfs"]
         self.k1 = data.get("k1", 1.5)
         self.b = data.get("b", 0.75)
         self._idf_cache = {}
+
+    async def reset_index(self, docs_dict: dict[str, str]) -> None:
+        """Replace the current index after its replacement has been saved."""
+        await self.rebuild_batches((docs_dict,))
+
+    async def rebuild_batches(self, batches: Iterable[dict[str, str]]) -> None:
+        """Build in isolation and publish the replacement as one generation."""
+        async with self._write_lock, self._dump_lock:
+            staged = BM25Index(tokenizer=None, k1=self.k1, b=self.b)
+            staged.tokenizer = self.tokenizer
+            for batch in batches:
+                await staged.add_docs(batch)
+            snapshot = staged._snapshot(copy_fields=False)  # pylint: disable=protected-access
+
+            async def publish():
+                if staged.n_docs or staged.vocab:
+                    await asyncio.to_thread(self._dump_sync, snapshot)
+                else:
+                    self.index_file.unlink(missing_ok=True)
+                self._publish_index_data(snapshot, staged.total_len)
+
+            await finish_cleanup(publish())
 
     async def dump(self) -> None:
         """Persist the index via temp file + atomic rename to avoid torn writes."""
@@ -454,16 +491,17 @@ class BM25Index(BaseKeywordIndex):
 
     async def load(self) -> None:
         """Load from disk; missing file is a no-op, corrupt file resets state."""
-        if not self.index_file.exists():
-            return
-        try:
-            data = await asyncio.to_thread(self._load_sync)
-            self._restore(data)
-            self.logger.info(f"Loaded {self.n_docs} docs from {self.index_file}")
-        except Exception as e:
-            self.logger.exception(f"Failed to load index: {e}")
-            self.index_file.unlink(missing_ok=True)
-            await self.clear()
+        async with self._write_lock:
+            if not self.index_file.exists():
+                return
+            try:
+                data = await asyncio.to_thread(self._load_sync)
+                self._restore(data)
+                self.logger.info(f"Loaded {self.n_docs} docs from {self.index_file}")
+            except Exception as e:
+                self.logger.exception(f"Failed to load index: {e}")
+                self.index_file.unlink(missing_ok=True)
+                await self.clear()
 
     def _load_sync(self) -> dict:
         with open(self.index_file, "rb") as file:
@@ -543,6 +581,10 @@ class BM25Index(BaseKeywordIndex):
 
     async def optimize_index(self) -> None:
         """Physically reclaim deleted docs and unused vocab entries."""
+        async with self._write_lock:
+            await self._optimize_index()
+
+    async def _optimize_index(self) -> None:
         if self._deleted.size == 0:
             return
         active_mask = ~self._deleted

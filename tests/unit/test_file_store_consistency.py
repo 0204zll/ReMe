@@ -462,14 +462,14 @@ async def test_keyword_sync_rebuilds_in_progress_batches(monkeypatch):
         await store.keyword_index.clear()
 
         batch_sizes = []
-        original_add_docs = store.keyword_index.add_docs
+        original_add_docs = bm25_index_module.BM25Index.add_docs
 
-        async def recording_add_docs(docs):
+        async def recording_add_docs(index, docs):
             batch_sizes.append(len(docs))
-            await original_add_docs(docs)
+            await original_add_docs(index, docs)
 
         monkeypatch.setattr(local_file_store_module, "_KEYWORD_REBUILD_BATCH_SIZE", 2)
-        monkeypatch.setattr(store.keyword_index, "add_docs", recording_add_docs)
+        monkeypatch.setattr(bm25_index_module.BM25Index, "add_docs", recording_add_docs)
 
         await store._sync_keyword_index_from_chunks()
 
@@ -926,6 +926,48 @@ async def test_embedding_requirement_cancels_backfill_without_clearing_gate():
         assert store._embedding_rebuild_pending is True
         assert store.file_chunks["a"].embedding is None
         await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["tokenizer", "checkpoint"])
+async def test_failed_bm25_reindex_preserves_live_results_and_checkpoint(monkeypatch, tmp_path, failure):
+    """A failure in a later rebuild batch must leave the original index available."""
+    with temp_chdir(tmp_path):
+        store = _new_local_store("t_failed_bm25_rebuild")
+        await store.start()
+        try:
+            await store.upsert(
+                [(node("a.md"), [chunk("a", "a.md", "alphaword")]), (node("b.md"), [chunk("b", "b.md", "betaword")])],
+            )
+            index = store.keyword_index
+            await index.dump()
+            checkpoint = index.index_file.read_bytes()
+            tokenize = bm25_index_module.BM25Index._tokenize
+
+            def fail_second_batch(instance, content):
+                if content == "betaword":
+                    raise MemoryError("simulated tokenizer allocation failure")
+                return tokenize(instance, content)
+
+            def fail_checkpoint(_snapshot):
+                raise OSError("simulated checkpoint write failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(local_file_store_module, "_KEYWORD_REBUILD_BATCH_SIZE", 1)
+                if failure == "tokenizer":
+                    patch.setattr(bm25_index_module.BM25Index, "_tokenize", fail_second_batch)
+                    with pytest.raises(MemoryError, match="simulated tokenizer allocation failure"):
+                        await store.reindex("bm25")
+                else:
+                    patch.setattr(index, "_dump_sync", fail_checkpoint)
+                    with pytest.raises(OSError, match="simulated checkpoint write failure"):
+                        await store.reindex("bm25")
+
+            results = [item.id for item in await store.keyword_search("betaword", 5, {})]
+            retained_checkpoint = index.index_file.read_bytes() if index.index_file.is_file() else None
+            assert (results, retained_checkpoint) == (["b"], checkpoint)
+        finally:
+            await store.close()
 
 
 @pytest.mark.asyncio

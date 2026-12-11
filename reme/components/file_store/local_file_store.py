@@ -22,7 +22,7 @@ from ...enumeration import LinkScopeEnum
 from ...schema import FileChunk, FileLink, FileNode
 from ...utils.similarity_utils import batch_cosine_similarity
 from ...utils.files.paths import canonical_index_path
-from ...utils.async_utils import complete_in_thread
+from ...utils.async_utils import complete_in_thread, finish_cleanup
 from ...utils.files.jsonl_zst import read_jsonl_zst, write_jsonl_zst
 
 CachedEmbedding = tuple[str, np.ndarray]
@@ -736,27 +736,41 @@ class LocalFileStore(BaseFileStore):
         self.logger.info(
             f"{self.name}: keyword index rebuild started: total={total}, batch_size={_KEYWORD_REBUILD_BATCH_SIZE}",
         )
-        try:
-            # All built-in keyword indexes support clear/add/dump. Keep a fallback
-            # for third-party implementations that only expose reset_index.
-            if not all(hasattr(self.keyword_index, method) for method in ("clear", "add_docs", "dump")):
-                await self.keyword_index.reset_index(docs)
-                self._log_progress("keyword index rebuild", total, total, _PROGRESS_LOG_PERCENT_STEP)
+        index = self.keyword_index
+        staged_rebuild = callable(getattr(index, "rebuild_batches", None))
+        indexed_text = docs.copy()
+
+        def batches():
+            items = list(docs.items())
+            next_percent = _PROGRESS_LOG_PERCENT_STEP
+            for start in range(0, total, _KEYWORD_REBUILD_BATCH_SIZE):
+                batch = dict(items[start : start + _KEYWORD_REBUILD_BATCH_SIZE])
+                yield batch
+                next_percent = self._log_progress("keyword index rebuild", start + len(batch), total, next_percent)
+
+        async def rebuild():
+            if staged_rebuild:
+                await index.rebuild_batches(batches())
+            elif all(hasattr(index, method) for method in ("clear", "add_docs", "dump")):
+                await index.clear()
+                for batch in batches():
+                    await index.add_docs(batch)
+                await index.dump()
             else:
-                await self.keyword_index.clear()
-                items = list(docs.items())
-                next_percent = _PROGRESS_LOG_PERCENT_STEP
-                for start in range(0, total, _KEYWORD_REBUILD_BATCH_SIZE):
-                    batch = dict(items[start : start + _KEYWORD_REBUILD_BATCH_SIZE])
-                    await self.keyword_index.add_docs(batch)
-                    current = min(start + len(batch), total)
-                    next_percent = self._log_progress("keyword index rebuild", current, total, next_percent)
-                await self.keyword_index.dump()
+                await index.reset_index(docs)
+                self._log_progress("keyword index rebuild", total, total, _PROGRESS_LOG_PERCENT_STEP)
+            self._keyword_indexed_text = indexed_text
+
+        try:
+            if staged_rebuild:
+                # Keep the file store's indexed-text cache in the same generation as the index.
+                await finish_cleanup(rebuild())
+            else:
+                await rebuild()
         except Exception:
             elapsed = time.monotonic() - started_at
             self.logger.exception(f"{self.name}: keyword index rebuild failed after {elapsed:.2f}s")
             raise
-        self._keyword_indexed_text = docs.copy()
         elapsed = time.monotonic() - started_at
         self.logger.info(f"{self.name}: keyword index rebuild complete: total={total}, elapsed={elapsed:.2f}s")
 

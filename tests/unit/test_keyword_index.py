@@ -700,7 +700,7 @@ async def test_optimize_noop_when_no_deletions():
 
 @pytest.mark.asyncio
 async def test_reset_index_replaces_all_docs():
-    """reset_index (inherited from base) wipes and re-adds in one call."""
+    """A successful reset publishes the entire replacement."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
         bm25 = await create_bm25()
         await bm25.add_docs({"d1": "old content"})
@@ -708,6 +708,59 @@ async def test_reset_index_replaces_all_docs():
         assert bm25.n_docs == 1
         assert "d2" in bm25.doc_meta
         assert "d1" not in bm25.doc_meta
+        assert set(bm25._load_sync()["doc_id_to_idx"]) == {"d2"}
+        await bm25.reset_index({})
+        assert not bm25.document_ids
+        assert not bm25.index_file.exists()
+        await bm25.close()
+
+
+@pytest.mark.asyncio
+async def test_reset_publishes_once_when_cancelled_during_checkpoint(monkeypatch, tmp_path):
+    """Search sees the prior generation until commit, and concurrent writes wait."""
+    with temp_chdir(tmp_path):
+        bm25 = await create_bm25()
+        await bm25.add_docs({"old": "alpha"})
+        await bm25.dump()
+        previous_checkpoint = bm25.index_file.read_bytes()
+        publishing = asyncio.Event()
+        release_publish = threading.Event()
+        loop = asyncio.get_running_loop()
+        dump_sync = bm25._dump_sync
+
+        def blocking_dump_sync(snapshot):
+            loop.call_soon_threadsafe(publishing.set)
+            if not release_publish.wait(10):
+                raise TimeoutError("test did not release checkpoint publication")
+            dump_sync(snapshot)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(bm25, "_dump_sync", blocking_dump_sync)
+            reset = asyncio.create_task(bm25.reset_index({"new": "beta"}))
+            addition = None
+            try:
+                await asyncio.wait_for(publishing.wait(), timeout=5)
+                assert set(await bm25.retrieve("alpha")) == {"old"}
+                assert not await bm25.retrieve("beta")
+                assert bm25.index_file.read_bytes() == previous_checkpoint
+
+                addition = asyncio.create_task(bm25.add_docs({"added": "gamma"}))
+                reset.cancel()
+                await asyncio.sleep(0)
+                assert not addition.done()
+                assert not reset.done()
+
+                release_publish.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await reset
+                await addition
+                assert set(bm25.document_ids) == {"new", "added"}
+                assert set(bm25._load_sync()["doc_id_to_idx"]) == {"new"}
+            finally:
+                release_publish.set()
+                await asyncio.gather(reset, return_exceptions=True)
+                if addition is not None:
+                    await asyncio.gather(addition, return_exceptions=True)
         await bm25.close()
 
 

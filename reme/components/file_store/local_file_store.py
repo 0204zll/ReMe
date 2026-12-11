@@ -297,20 +297,27 @@ class LocalFileStore(BaseFileStore):
 
     # -- persistence ----------------------------------------------------------
 
+    def _load_chunk_snapshot(self) -> None:
+        loaded: dict[str, FileChunk] = {}
+        try:
+            for line in read_jsonl_zst(self.chunks_path, self.encoding):
+                if record := line.strip():
+                    chunk = self._canonical_chunk(self._deserialize_chunk(record))
+                    loaded[chunk.id] = chunk
+        except OSError:
+            # A failed read cannot establish that the checkpoint needs repair.
+            raise
+        except Exception as e:
+            self.logger.exception(f"Failed to load {self.chunks_path}: {e}")
+        else:
+            self.logger.info(f"Loaded {len(loaded)} chunks from {self.chunks_path}")
+        self.file_chunks.update(loaded)
+
     async def load(self) -> None:
         """Load chunks from the JSONL file into memory; missing file is a no-op."""
         started_at = time.monotonic()
         chunk_load_started_at = time.monotonic()
-        if self.chunks_path.exists():
-            try:
-                for line in read_jsonl_zst(self.chunks_path, self.encoding):
-                    line = line.strip()
-                    if line:
-                        chunk = self._canonical_chunk(self._deserialize_chunk(line))
-                        self.file_chunks[chunk.id] = chunk
-                self.logger.info(f"Loaded {len(self.file_chunks)} chunks from {self.chunks_path}")
-            except Exception as e:
-                self.logger.exception(f"Failed to load {self.chunks_path}: {e}")
+        self._load_chunk_snapshot()
         self.logger.info(
             f"{self.name}: chunk store load complete: chunks={len(self.file_chunks)}, "
             f"elapsed={time.monotonic() - chunk_load_started_at:.3f}s",

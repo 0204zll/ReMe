@@ -9,12 +9,16 @@ from uuid import uuid4
 import zstandard as zstd
 
 
-def read_jsonl_zst(path: str | Path, encoding: str = "utf-8") -> Iterator[str]:
-    """Read JSONL-over-zstd lines from a file."""
+def read_jsonl_zst(path: str | Path, encoding: str = "utf-8", *, missing_ok: bool = True) -> Iterator[str]:
+    """Read JSONL-over-zstd lines, optionally requiring the file to exist."""
     path = Path(path)
-    if not path.exists():
-        return
-    with path.open("rb") as raw:
+    try:
+        raw = path.open("rb")
+    except (FileNotFoundError, NotADirectoryError):
+        if missing_ok:
+            return
+        raise
+    with raw:
         with zstd.ZstdDecompressor().stream_reader(raw) as reader:
             text = io.TextIOWrapper(reader, encoding=encoding)
             yield from text

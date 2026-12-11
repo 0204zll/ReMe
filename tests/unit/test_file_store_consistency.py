@@ -354,6 +354,51 @@ async def test_load_rebuilds_keyword_index_from_persisted_chunks_when_missing():
 
 
 @pytest.mark.asyncio
+async def test_chunk_read_error_preserves_checkpoint_and_allows_start_retry(tmp_path, monkeypatch):
+    """A failed device read must not turn a valid checkpoint into a torn index."""
+    monkeypatch.chdir(tmp_path)
+    seed = LocalFileStore(name="read_retry", embedding_store="")
+    await seed.start()
+    for label in ("first", "second"):
+        path = f"{label}.md"
+        await seed.upsert([(node(path), [chunk(label, path, f"searchable{label}")])])
+    await seed.close()
+    original = seed.chunks_path.read_bytes()
+    store = LocalFileStore(name="read_retry", embedding_store="")
+    failure = OSError("simulated device read error")
+
+    def interrupted(*args, **kwargs):
+        for record in read_jsonl_zst(*args, **kwargs):
+            yield record
+            raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_file_store_module, "read_jsonl_zst", interrupted)
+        with pytest.raises(OSError) as error:
+            await store.start()
+        assert error.value is failure
+        assert store.chunks_path.is_file()
+        assert store.chunks_path.read_bytes() == original
+        assert not store.is_started
+
+    await store.start()
+    try:
+        assert set(store.file_chunks) == {"first", "second"}
+        assert {n.path for n in await store.get_nodes()} == {"first.md", "second.md"}
+        assert [item.id for item in await store.keyword_search("searchablesecond", 5, {})] == ["second"]
+
+        await store.upsert([(node("first.md"), [chunk("first", "first.md", "live revision")])])
+        with monkeypatch.context() as patch:
+            patch.setattr(local_file_store_module, "read_jsonl_zst", interrupted)
+            with pytest.raises(OSError) as error:
+                await store.load()
+            assert error.value is failure
+        assert store.file_chunks["first"].text == "live revision"
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
 async def test_load_clears_graph_when_persisted_chunks_are_missing():
     """A surviving graph must not hide a missing chunk store from automatic file ingestion."""
     with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
